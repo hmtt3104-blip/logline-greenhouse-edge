@@ -194,7 +194,12 @@ class CryptoBox:
 
     @staticmethod
     def _compact_zone(zone: Any) -> list[Any]:
-        return CryptoBox._compact_triple(zone.temp, zone.humidity, zone.state)
+        return [
+            zone.temp,
+            zone.humidity,
+            CryptoBox._short_text(zone.state, 16),
+            CryptoBox._short_text(zone.last_action, 48),
+        ]
 
     @staticmethod
     def _compact_triple(temp: Any, humidity: Any, state: Any) -> list[Any]:
