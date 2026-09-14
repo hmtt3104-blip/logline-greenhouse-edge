@@ -12,6 +12,7 @@ class ZoneState:
     level: float | None = None
     close_threshold: float | None = None
     state: str | None = None
+    last_action: str | None = None
 
 
 @dataclass(slots=True)

@@ -53,6 +53,9 @@ class StateStore:
             "greenhouse/example/telemetry/greenhouse1/zone1/state": self._dynamic_setter(
                 lambda: self.g1.zone1, "state", self._as_text
             ),
+            "greenhouse/example/telemetry/greenhouse1/zone1/last_action": self._dynamic_setter(
+                lambda: self.g1.zone1, "last_action", self._as_text
+            ),
             "greenhouse/example/telemetry/greenhouse1/zone2/temp": self._dynamic_setter(
                 lambda: self.g1.zone2, "temp", self._as_float
             ),
@@ -67,6 +70,9 @@ class StateStore:
             ),
             "greenhouse/example/telemetry/greenhouse1/zone2/state": self._dynamic_setter(
                 lambda: self.g1.zone2, "state", self._as_text
+            ),
+            "greenhouse/example/telemetry/greenhouse1/zone2/last_action": self._dynamic_setter(
+                lambda: self.g1.zone2, "last_action", self._as_text
             ),
             "greenhouse/example/telemetry/greenhouse1/mode": self._dynamic_setter(
                 lambda: self.g1, "mode", self._as_text

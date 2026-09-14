@@ -46,11 +46,16 @@ class Greenhouse1HttpClient:
             wifi_disconnect_reason=self._as_text(payload.get("wifiLastDisconnect")),
             wind=self._as_scalar(payload.get("wind")),
             rain=self._as_scalar(payload.get("rain")),
-            zone1=self._parse_zone(payload, prefix="z1"),
-            zone2=self._parse_zone(payload, prefix="z2"),
+            zone1=self._parse_zone(payload, prefix="z1", previous=previous.zone1),
+            zone2=self._parse_zone(payload, prefix="z2", previous=previous.zone2),
         )
 
-    def _parse_zone(self, payload: dict[str, object], prefix: str) -> ZoneState:
+    def _parse_zone(
+        self,
+        payload: dict[str, object],
+        prefix: str,
+        previous: ZoneState,
+    ) -> ZoneState:
         temp_raw = payload.get(f"{prefix}TempRaw")
         return ZoneState(
             temp=self._as_float(temp_raw if temp_raw not in (None, "") else payload.get(f"{prefix}Temp")),
@@ -58,6 +63,9 @@ class Greenhouse1HttpClient:
             level=self._as_float(payload.get(f"{prefix}Level")),
             close_threshold=self._as_float(payload.get(f"{prefix}Close")),
             state=self._as_text(payload.get(f"{prefix}State")),
+            # The controller keeps this value until a newer action replaces it.
+            # Preserve the previous bridge value if one partial response omits it.
+            last_action=self._as_text(payload.get(f"{prefix}Event")) or previous.last_action,
         )
 
     @classmethod
