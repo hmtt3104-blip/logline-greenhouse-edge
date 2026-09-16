@@ -95,9 +95,9 @@ class Greenhouse1SystemConfigState:
     extra_close_sec: float | None = None
     full_travel_sec: float | None = None
     wind_enabled: bool | None = None
-    wind_alarm_mps: float | None = None
+    wind_alarm_threshold_adc: int | None = None
     rain_enabled: bool | None = None
-    rain_alarm_pct: float | None = None
+    rain_alarm_threshold_adc: int | None = None
     water_enabled: bool | None = None
 
 

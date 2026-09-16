@@ -7,6 +7,7 @@ from urllib.parse import urlencode, urljoin, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .config import BridgeConfig
+from .g1_settings_contract import map_g1_params_to_wire
 from .models import CommandRequest, HttpDispatchReceipt
 from .performance import duration_ms, get_performance_logger
 from .state_store import StateStore
@@ -46,26 +47,6 @@ class HttpController:
         ("g2", "extra_close"): "extra",
         ("g2", "stop"): "stop",
         ("g2", "clear_wifi"): "clearwifi",
-    }
-    _G1_ZONE_CONFIG_FIELDS: Final[set[str]] = {
-        "tempOpen",
-        "tempStep",
-        "hystClose",
-        "maxTempCap",
-    }
-    _G1_SYSTEM_CONFIG_FIELDS: Final[set[str]] = {
-        "sensorMs",
-        "moveMs",
-        "pauseMs",
-        "initCloseMs",
-        "switchMs",
-        "extraCloseMs",
-        "fullTravelMs",
-        "enableWind",
-        "windAlarmMps",
-        "enableRain",
-        "rainAlarmPct",
-        "enableWater",
     }
     _G2_CONFIG_FIELDS: Final[set[str]] = {
         "tempOpen",
@@ -327,13 +308,17 @@ class HttpController:
 
     def _resolve_config_url(self, target: str) -> str:
         if target.startswith("g1"):
-            base_url = self._normalize_base_url(
-                self.state_store.g1.router_url or self.config.greenhouse1_base_url
-            )
+            if not self.state_store.g1.router_url:
+                raise ValueError(
+                    "G1 settings require live router_url; configured fallback is disabled"
+                )
+            base_url = self._normalize_base_url(self.state_store.g1.router_url)
         elif target.startswith("g2"):
-            base_url = self._normalize_base_url(
-                self.state_store.g2.router_url or self.config.greenhouse2_base_url
-            )
+            if not self.state_store.g2.router_url:
+                raise ValueError(
+                    "G2 settings require live router_url; configured fallback is disabled"
+                )
+            base_url = self._normalize_base_url(self.state_store.g2.router_url)
         else:
             raise ValueError(f"Unsupported target for config update: {target}")
         return urljoin(base_url, "config")
@@ -345,22 +330,11 @@ class HttpController:
 
         body_params: dict[str, str] = {}
         config_label = "config"
-        if command.target == "g1.zone1":
-            body_params["scope"] = "z1"
-            body_params.update(self._filter_and_stringify(params, self._G1_ZONE_CONFIG_FIELDS))
-            config_label = "config:g1.zone1"
-        elif command.target == "g1.zone2":
-            body_params["scope"] = "z2"
-            body_params.update(self._filter_and_stringify(params, self._G1_ZONE_CONFIG_FIELDS))
-            config_label = "config:g1.zone2"
-        elif command.target == "g1.system":
-            body_params["scope"] = "global"
-            body_params.update(self._filter_and_stringify(params, self._G1_SYSTEM_CONFIG_FIELDS))
-            config_label = "config:g1.system"
-        elif command.target == "g1.service_motor":
-            body_params["scope"] = "serviceMotor"
-            body_params.update(self._filter_and_stringify(params, {"serviceMotorMs"}))
-            config_label = "config:g1.service_motor"
+        if command.target.startswith("g1."):
+            scope, wire_params = map_g1_params_to_wire(command.target, params)
+            body_params["scope"] = scope
+            body_params.update(self._stringify(wire_params))
+            config_label = f"config:{command.target}"
         elif command.target == "g2":
             body_params.update(self._filter_and_stringify(params, self._G2_CONFIG_FIELDS))
             config_label = "config:g2"
@@ -387,6 +361,13 @@ class HttpController:
             else:
                 result[key] = str(value)
         return result
+
+    @staticmethod
+    def _stringify(params: dict[str, object]) -> dict[str, str]:
+        return {
+            key: ("1" if value else "0") if isinstance(value, bool) else str(value)
+            for key, value in params.items()
+        }
 
     @staticmethod
     def _normalize_base_url(value: str | None) -> str:

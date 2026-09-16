@@ -15,6 +15,7 @@ from .device_config_http import DeviceConfigHttpClient
 from .direct_command_http import DirectCommandHttpServer
 from .firebase_sync import FirebaseSync
 from .greenhouse1_http import Greenhouse1HttpClient
+from .g1_settings_schedule import G1SettingsScheduleManager
 from .models import CommandRequest
 from .mqtt_bridge import MqttBridge
 from .performance import duration_ms, get_performance_logger
@@ -30,12 +31,12 @@ class GreenhouseBridgeApp:
     """Process composition root for the Raspberry bridge."""
 
     IMPORTANT_MQTT_CHANGE_TOPICS: tuple[str, ...] = (
-        "greenhouse/example/telemetry/greenhouse2/state",
-        "greenhouse/example/telemetry/greenhouse2/mode",
-        "greenhouse/example/telemetry/greenhouse2/last_action",
-        "greenhouse/example/telemetry/greenhouse2/level",
-        "greenhouse/example/telemetry/greenhouse2/close_threshold",
-        "greenhouse/example/events/greenhouse2",
+        "farm/greenhouse2/telemetry/state",
+        "farm/greenhouse2/telemetry/mode",
+        "farm/greenhouse2/telemetry/last_action",
+        "farm/greenhouse2/telemetry/level",
+        "farm/greenhouse2/telemetry/close_threshold",
+        "farm/greenhouse2/events",
     )
 
     def __init__(
@@ -69,6 +70,16 @@ class GreenhouseBridgeApp:
         self._runtime_lock = Lock()
         self._stop_event = Event()
         self._last_reactive_snapshot_at = 0.0
+        self.g1_settings_schedule = (
+            G1SettingsScheduleManager(
+                config=config,
+                state_store=state_store,
+                controller_http=controller_http,
+                device_config_http=device_config_http,
+            )
+            if config.g1_schedule_enabled and device_config_http is not None
+            else None
+        )
 
     def run(self) -> None:
         """Runtime loop for Raspberry bridge."""
@@ -77,6 +88,9 @@ class GreenhouseBridgeApp:
         if self.direct_command_http is not None:
             self.direct_command_http.start()
         self._start_greenhouse1_status_worker()
+        self._start_g1_settings_worker()
+        self._start_g1_schedule_worker()
+        self._start_g2_settings_worker()
         self._start_firebase_command_worker()
         next_snapshot_at = monotonic()
         expedited_snapshot_at: float | None = None
@@ -169,6 +183,41 @@ class GreenhouseBridgeApp:
         )
         thread.start()
 
+    def _start_g1_settings_worker(self) -> None:
+        if (
+            self.firebase_sync is None
+            or not self.firebase_sync.enabled
+            or self.device_config_http is None
+        ):
+            return
+        Thread(
+            target=self._g1_settings_worker,
+            name="greenhouse-bridge-g1-settings",
+            daemon=True,
+        ).start()
+
+    def _start_g2_settings_worker(self) -> None:
+        if (
+            self.firebase_sync is None
+            or not self.firebase_sync.enabled
+            or self.device_config_http is None
+        ):
+            return
+        Thread(
+            target=self._g2_settings_worker,
+            name="greenhouse-bridge-g2-settings",
+            daemon=True,
+        ).start()
+
+    def _start_g1_schedule_worker(self) -> None:
+        if self.g1_settings_schedule is None:
+            return
+        Thread(
+            target=self._g1_schedule_worker,
+            name="greenhouse-bridge-g1-schedule",
+            daemon=True,
+        ).start()
+
     def _firebase_command_worker(self) -> None:
         poll_interval = max(0.25, float(self.config.firebase_poll_interval_sec))
         while not self._stop_event.is_set():
@@ -187,6 +236,51 @@ class GreenhouseBridgeApp:
             except Exception:
                 LOGGER.exception("Failed to refresh Greenhouse 1 state via ESP32 /status")
             self._stop_event.wait(poll_interval)
+
+    def _g1_settings_worker(self) -> None:
+        refresh_sec = max(15, int(self.config.firebase_g1_settings_refresh_sec))
+        while not self._stop_event.is_set():
+            if not self.state_store.g1.router_url:
+                self._stop_event.wait(2.0)
+                continue
+            try:
+                self._publish_g1_settings_snapshot()
+                wait_sec = refresh_sec
+            except Exception:
+                LOGGER.exception("Failed to publish G1 settings snapshot")
+                wait_sec = min(refresh_sec, 15)
+            self._stop_event.wait(wait_sec)
+
+    def _g2_settings_worker(self) -> None:
+        refresh_sec = max(15, int(self.config.firebase_g2_settings_refresh_sec))
+        while not self._stop_event.is_set():
+            if not self.state_store.g2.router_url:
+                self._stop_event.wait(2.0)
+                continue
+            try:
+                self._publish_g2_settings_snapshot()
+                wait_sec = refresh_sec
+            except Exception:
+                LOGGER.exception("Failed to publish G2 settings snapshot")
+                wait_sec = min(refresh_sec, 15)
+            self._stop_event.wait(wait_sec)
+
+    def _g1_schedule_worker(self) -> None:
+        poll_sec = max(15, int(self.config.g1_schedule_poll_sec))
+        while not self._stop_event.is_set():
+            if not self.state_store.g1.router_url:
+                self._stop_event.wait(2.0)
+                continue
+            try:
+                with self._runtime_lock:
+                    changed = self.g1_settings_schedule.reconcile()
+                if changed:
+                    self._publish_g1_settings_snapshot()
+                wait_sec = poll_sec
+            except Exception:
+                LOGGER.exception("Failed to reconcile G1 scheduled settings")
+                wait_sec = min(poll_sec, 15)
+            self._stop_event.wait(wait_sec)
 
     def _send_snapshot(self, reason: str = "periodic") -> None:
         started_at = monotonic()
@@ -369,31 +463,45 @@ class GreenhouseBridgeApp:
         dispatch_started_at = monotonic()
         if self.firebase_sync is not None:
             sent_at = self._now_iso()
+            sent_detail = (
+                "Settings sent from Raspberry to ESP via HTTP /config."
+                if command.action == "update_config"
+                else "Command sent from Raspberry to ESP via HTTP /control."
+            )
             self.firebase_sync.update_active_command(
                 greenhouse_key=self._greenhouse_key_for_target(command.target),
                 command_id=command.cmd_id,
                 status="sent_to_esp",
                 now_iso=sent_at,
-                detail="Command sent from Raspberry to ESP via HTTP /control.",
+                detail=sent_detail,
                 extra_fields={"sent_to_esp_at": sent_at},
             )
         try:
             receipt = self.controller_http.dispatch(command)
             raspberry_to_esp32_ms = duration_ms(dispatch_started_at)
+            verified_settings = self._verify_settings_update(command)
             device_state = {
                 "target": command.target,
                 "firmware_cmd": receipt.firmware_cmd,
                 "http_status": receipt.http_status,
                 "target_url": receipt.target_url,
             }
+            if verified_settings:
+                device_state["settings_readback_verified"] = True
+                device_state["effective_settings"] = verified_settings
             if self.firebase_sync is not None:
                 ack_at = self._now_iso()
+                ack_detail = (
+                    "ESP HTTP /config accepted the settings and read-back matched."
+                    if verified_settings
+                    else "ESP HTTP /control accepted the command."
+                )
                 self.firebase_sync.update_active_command(
                     greenhouse_key=self._greenhouse_key_for_target(command.target),
                     command_id=command.cmd_id,
                     status="esp_ack",
                     now_iso=ack_at,
-                    detail="ESP HTTP /control accepted the command.",
+                    detail=ack_detail,
                     extra_fields={
                         "esp_ack_at": ack_at,
                         "device_state": device_state,
@@ -404,15 +512,25 @@ class GreenhouseBridgeApp:
                     command_id=command.cmd_id,
                     status="done",
                     now_iso=self._now_iso(),
-                    detail="HTTP /control returned success; physical motion may continue in background.",
+                    detail=(
+                        f"{self._greenhouse_key_for_target(command.target).upper()} settings "
+                        "were read back from ESP and match the request."
+                        if verified_settings
+                        else "HTTP /control returned success; physical motion may continue in background."
+                    ),
                     device_state=device_state,
                 )
 
             if command.action == "update_config" and self.device_config_http is not None:
                 try:
-                    self._send_config_snapshot(
-                        self.device_config_http.fetch_snapshot(self._now_iso())
-                    )
+                    if command.target.startswith("g1."):
+                        self._publish_g1_settings_snapshot()
+                    elif command.target == "g2":
+                        self._publish_g2_settings_snapshot()
+                    else:
+                        self._send_config_snapshot(
+                            self.device_config_http.fetch_snapshot(self._now_iso())
+                        )
                 except Exception:
                     LOGGER.exception(
                         "Config update applied, but config snapshot refresh failed for %s",
@@ -598,17 +716,25 @@ class GreenhouseBridgeApp:
             dispatch_started_at = monotonic()
             receipt = self.controller_http.dispatch(command)
             raspberry_to_esp32_ms = duration_ms(dispatch_started_at)
+            verified_settings = self._verify_settings_update(command)
             device_state = {
                 "target": command.target,
                 "firmware_cmd": receipt.firmware_cmd,
                 "http_status": receipt.http_status,
                 "target_url": receipt.target_url,
             }
+            if verified_settings:
+                device_state["settings_readback_verified"] = True
+                device_state["effective_settings"] = verified_settings
             self._record_status(
                 history,
                 command.cmd_id,
                 "dispatched_to_http_control",
-                detail="Local ESP32 /control accepted request",
+                detail=(
+                    "Local ESP32 /config accepted request"
+                    if command.action == "update_config"
+                    else "Local ESP32 /control accepted request"
+                ),
                 device_state=device_state,
             )
             self._record_status(
@@ -619,7 +745,10 @@ class GreenhouseBridgeApp:
                 device_state=device_state,
             )
             final_detail = (
-                "HTTP /control returned success; physical motion may continue in background"
+                f"{self._greenhouse_key_for_target(command.target).upper()} settings "
+                "were read back from ESP and match the request"
+                if verified_settings
+                else "HTTP /control returned success; physical motion may continue in background"
             )
             self._record_status(
                 history,
@@ -630,9 +759,14 @@ class GreenhouseBridgeApp:
             )
             if command.action == "update_config" and self.device_config_http is not None:
                 try:
-                    self._send_config_snapshot(
-                        self.device_config_http.fetch_snapshot(self._now_iso())
-                    )
+                    if command.target.startswith("g1."):
+                        self._publish_g1_settings_snapshot()
+                    elif command.target == "g2":
+                        self._publish_g2_settings_snapshot()
+                    else:
+                        self._send_config_snapshot(
+                            self.device_config_http.fetch_snapshot(self._now_iso())
+                        )
                 except Exception:
                     LOGGER.exception(
                         "Config update applied, but config snapshot refresh failed for %s",
@@ -787,30 +921,48 @@ class GreenhouseBridgeApp:
             "type": "config_snapshot",
             "ts": snapshot.ts,
             "g1": {
+                "capabilities": self.device_config_http.g1_capabilities()
+                if self.device_config_http is not None
+                else {
+                    "windControl": False,
+                    "rainControl": False,
+                    "waterControl": False,
+                },
                 "zone1": {
+                    "openStartTemp": snapshot.g1.zone1.temp_open,
                     "tempOpen": snapshot.g1.zone1.temp_open,
                     "tempStep": snapshot.g1.zone1.temp_step,
+                    "closeHysteresis": snapshot.g1.zone1.hyst_close,
                     "hystClose": snapshot.g1.zone1.hyst_close,
+                    "maxTemp": snapshot.g1.zone1.max_temp_cap,
                     "maxTempCap": snapshot.g1.zone1.max_temp_cap,
                 },
                 "zone2": {
+                    "openStartTemp": snapshot.g1.zone2.temp_open,
                     "tempOpen": snapshot.g1.zone2.temp_open,
                     "tempStep": snapshot.g1.zone2.temp_step,
+                    "closeHysteresis": snapshot.g1.zone2.hyst_close,
                     "hystClose": snapshot.g1.zone2.hyst_close,
+                    "maxTemp": snapshot.g1.zone2.max_temp_cap,
                     "maxTempCap": snapshot.g1.zone2.max_temp_cap,
                 },
                 "system": {
+                    "dhtReadMs": snapshot.g1.system.sensor_sec,
                     "sensorMs": snapshot.g1.system.sensor_sec,
                     "moveMs": snapshot.g1.system.move_sec,
                     "pauseMs": snapshot.g1.system.pause_sec,
+                    "startupCloseMs": snapshot.g1.system.init_close_sec,
                     "initCloseMs": snapshot.g1.system.init_close_sec,
                     "switchMs": snapshot.g1.system.switch_sec,
                     "extraCloseMs": snapshot.g1.system.extra_close_sec,
                     "fullTravelMs": snapshot.g1.system.full_travel_sec,
+                    "enableWindAlarm": snapshot.g1.system.wind_enabled,
                     "enableWind": snapshot.g1.system.wind_enabled,
-                    "windAlarmMps": snapshot.g1.system.wind_alarm_mps,
+                    "windAlarmThreshold": snapshot.g1.system.wind_alarm_threshold_adc,
+                    "enableRainAlarm": snapshot.g1.system.rain_enabled,
                     "enableRain": snapshot.g1.system.rain_enabled,
-                    "rainAlarmPct": snapshot.g1.system.rain_alarm_pct,
+                    "rainAlarmThreshold": snapshot.g1.system.rain_alarm_threshold_adc,
+                    "enableWaterMonitor": snapshot.g1.system.water_enabled,
                     "enableWater": snapshot.g1.system.water_enabled,
                 },
                 "serviceMotor": {
@@ -836,6 +988,48 @@ class GreenhouseBridgeApp:
             "config_snapshot_packet",
             packet_size_bytes=len(packet.encode("utf-8")),
             status="OK",
+        )
+
+    def _verify_settings_update(self, command: CommandRequest) -> dict[str, object]:
+        if command.action != "update_config":
+            return {}
+        if self.device_config_http is None:
+            raise ValueError("Settings read-back client is unavailable")
+        if command.target.startswith("g1."):
+            return self.device_config_http.verify_g1_update(command.target, command.params)
+        if command.target == "g2":
+            return self.device_config_http.verify_g2_update(command.params)
+        return {}
+
+    def _publish_g1_settings_snapshot(self) -> None:
+        if self.firebase_sync is None or self.device_config_http is None:
+            return
+        router_url = self.state_store.g1.router_url
+        if not router_url:
+            raise ValueError(
+                "G1 settings require live router_url; configured fallback is disabled"
+            )
+        config_state = self.device_config_http.fetch_g1()
+        self.firebase_sync.publish_g1_settings(
+            config_state,
+            updated_at=self._now_iso(),
+            router_url=router_url,
+            capabilities=self.device_config_http.g1_capabilities(),
+        )
+
+    def _publish_g2_settings_snapshot(self) -> None:
+        if self.firebase_sync is None or self.device_config_http is None:
+            return
+        router_url = self.state_store.g2.router_url
+        if not router_url:
+            raise ValueError(
+                "G2 settings require live router_url; configured fallback is disabled"
+            )
+        config_state = self.device_config_http.fetch_g2()
+        self.firebase_sync.publish_g2_settings(
+            config_state,
+            updated_at=self._now_iso(),
+            router_url=router_url,
         )
 
     @staticmethod
@@ -880,6 +1074,7 @@ def build_app(config: BridgeConfig) -> GreenhouseBridgeApp:
     temperature_node_http = TemperatureNodeHttpClient(
         base_url=config.temperature_node_base_url,
         timeout_sec=config.greenhouse_control_timeout_sec,
+        auto_discover=False,
     )
     device_config_http = DeviceConfigHttpClient(
         config=config,

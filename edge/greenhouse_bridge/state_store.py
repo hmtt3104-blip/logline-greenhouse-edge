@@ -38,129 +38,123 @@ class StateStore:
         )
         self._seq = 0
         self._topic_handlers: dict[str, TopicHandler] = {
-            "greenhouse/example/telemetry/greenhouse1/zone1/temp": self._dynamic_setter(
+            "farm/greenhouse1/telemetry/zone1/temp": self._dynamic_setter(
                 lambda: self.g1.zone1, "temp", self._as_float
             ),
-            "greenhouse/example/telemetry/greenhouse1/zone1/humidity": self._dynamic_setter(
+            "farm/greenhouse1/telemetry/zone1/humidity": self._dynamic_setter(
                 lambda: self.g1.zone1, "humidity", self._as_float
             ),
-            "greenhouse/example/telemetry/greenhouse1/zone1/level": self._dynamic_setter(
+            "farm/greenhouse1/telemetry/zone1/level": self._dynamic_setter(
                 lambda: self.g1.zone1, "level", self._as_float
             ),
-            "greenhouse/example/telemetry/greenhouse1/zone1/close_threshold": self._dynamic_setter(
+            "farm/greenhouse1/telemetry/zone1/close_threshold": self._dynamic_setter(
                 lambda: self.g1.zone1, "close_threshold", self._as_float
             ),
-            "greenhouse/example/telemetry/greenhouse1/zone1/state": self._dynamic_setter(
+            "farm/greenhouse1/telemetry/zone1/state": self._dynamic_setter(
                 lambda: self.g1.zone1, "state", self._as_text
             ),
-            "greenhouse/example/telemetry/greenhouse1/zone1/last_action": self._dynamic_setter(
-                lambda: self.g1.zone1, "last_action", self._as_text
-            ),
-            "greenhouse/example/telemetry/greenhouse1/zone2/temp": self._dynamic_setter(
+            "farm/greenhouse1/telemetry/zone2/temp": self._dynamic_setter(
                 lambda: self.g1.zone2, "temp", self._as_float
             ),
-            "greenhouse/example/telemetry/greenhouse1/zone2/humidity": self._dynamic_setter(
+            "farm/greenhouse1/telemetry/zone2/humidity": self._dynamic_setter(
                 lambda: self.g1.zone2, "humidity", self._as_float
             ),
-            "greenhouse/example/telemetry/greenhouse1/zone2/level": self._dynamic_setter(
+            "farm/greenhouse1/telemetry/zone2/level": self._dynamic_setter(
                 lambda: self.g1.zone2, "level", self._as_float
             ),
-            "greenhouse/example/telemetry/greenhouse1/zone2/close_threshold": self._dynamic_setter(
+            "farm/greenhouse1/telemetry/zone2/close_threshold": self._dynamic_setter(
                 lambda: self.g1.zone2, "close_threshold", self._as_float
             ),
-            "greenhouse/example/telemetry/greenhouse1/zone2/state": self._dynamic_setter(
+            "farm/greenhouse1/telemetry/zone2/state": self._dynamic_setter(
                 lambda: self.g1.zone2, "state", self._as_text
             ),
-            "greenhouse/example/telemetry/greenhouse1/zone2/last_action": self._dynamic_setter(
-                lambda: self.g1.zone2, "last_action", self._as_text
-            ),
-            "greenhouse/example/telemetry/greenhouse1/mode": self._dynamic_setter(
+            "farm/greenhouse1/telemetry/mode": self._dynamic_setter(
                 lambda: self.g1, "mode", self._as_text
             ),
-            "greenhouse/example/telemetry/greenhouse1/alarm": self._dynamic_setter(
+            "farm/greenhouse1/telemetry/alarm": self._dynamic_setter(
                 lambda: self.g1, "alarm", self._as_text
             ),
-            "greenhouse/example/telemetry/greenhouse1/water": self._dynamic_setter(
+            "farm/greenhouse1/telemetry/water": self._dynamic_setter(
                 lambda: self.g1, "water", self._as_text
             ),
-            "greenhouse/example/telemetry/greenhouse1/shade_state": self._dynamic_setter(
+            "farm/greenhouse1/telemetry/shade_state": self._dynamic_setter(
                 lambda: self.g1, "shade_state", self._as_text
             ),
-            "greenhouse/example/telemetry/greenhouse1/router_status": self._dynamic_setter(
+            "farm/greenhouse1/telemetry/router_status": self._dynamic_setter(
                 lambda: self.g1, "router_status", self._as_text
             ),
-            "greenhouse/example/telemetry/greenhouse1/router_url": self._dynamic_setter(
+            "farm/greenhouse1/telemetry/router_url": self._dynamic_setter(
                 lambda: self.g1, "router_url", self._as_text
             ),
-            "greenhouse/example/telemetry/greenhouse1/wifi_rssi": self._dynamic_setter(
+            "farm/greenhouse1/telemetry/wifi_rssi": self._dynamic_setter(
                 lambda: self.g1, "wifi_rssi", self._as_int
             ),
-            "greenhouse/example/telemetry/greenhouse1/reset_reason": self._dynamic_setter(
+            "farm/greenhouse1/telemetry/reset_reason": self._dynamic_setter(
                 lambda: self.g1, "reset_reason", self._as_text
             ),
-            "greenhouse/example/telemetry/greenhouse1/wifi_disconnect_reason": self._dynamic_setter(
+            "farm/greenhouse1/telemetry/wifi_disconnect_reason": self._dynamic_setter(
                 lambda: self.g1, "wifi_disconnect_reason", self._as_text
             ),
-            "greenhouse/example/telemetry/greenhouse1/wind": self._dynamic_setter(
+            "farm/greenhouse1/telemetry/wind": self._dynamic_setter(
                 lambda: self.g1, "wind", self._as_scalar
             ),
-            "greenhouse/example/telemetry/greenhouse1/rain": self._dynamic_setter(
+            "farm/greenhouse1/telemetry/rain": self._dynamic_setter(
                 lambda: self.g1, "rain", self._as_scalar
             ),
-            "greenhouse/example/status/greenhouse1": self._dynamic_setter(
+            "farm/greenhouse1/status": self._dynamic_setter(
                 lambda: self.g1, "router_status", self._as_text
             ),
-            "greenhouse/example/telemetry/greenhouse2/temp": self._setter(self.g2, "temp", self._as_float),
-            "greenhouse/example/telemetry/greenhouse2/humidity": self._setter(
+            "farm/greenhouse2/telemetry/temp": self._setter(self.g2, "temp", self._as_float),
+            "farm/greenhouse2/telemetry/humidity": self._setter(
                 self.g2, "humidity", self._as_float
             ),
-            "greenhouse/example/telemetry/greenhouse2/level": self._setter(
+            "farm/greenhouse2/telemetry/level": self._setter(
                 self.g2, "level", self._as_float
             ),
-            "greenhouse/example/telemetry/greenhouse2/close_threshold": self._setter(
+            "farm/greenhouse2/telemetry/close_threshold": self._setter(
                 self.g2, "close_threshold", self._as_float
             ),
-            "greenhouse/example/telemetry/greenhouse2/state": self._setter(
+            "farm/greenhouse2/telemetry/state": self._setter(
                 self.g2, "state", self._as_text
             ),
-            "greenhouse/example/telemetry/greenhouse2/mode": self._setter(self.g2, "mode", self._as_text),
-            "greenhouse/example/telemetry/greenhouse2/last_action": self._setter(
+            "farm/greenhouse2/telemetry/mode": self._setter(self.g2, "mode", self._as_text),
+            "farm/greenhouse2/telemetry/last_action": self._setter(
                 self.g2, "last_action", self._as_text
             ),
-            "greenhouse/example/telemetry/greenhouse2/sensor_errors": self._setter(
+            "farm/greenhouse2/telemetry/sensor_errors": self._setter(
                 self.g2, "sensor_errors", self._as_int
             ),
-            "greenhouse/example/telemetry/greenhouse2/time": self._setter(self.g2, "time", self._as_text),
-            "greenhouse/example/telemetry/greenhouse2/rtc_status": self._setter(
+            "farm/greenhouse2/telemetry/time": self._setter(self.g2, "time", self._as_text),
+            "farm/greenhouse2/telemetry/rtc_status": self._setter(
                 self.g2, "rtc_status", self._as_text
             ),
-            "greenhouse/example/telemetry/greenhouse2/sd_status": self._setter(
+            "farm/greenhouse2/telemetry/sd_status": self._setter(
                 self.g2, "sd_status", self._as_text
             ),
-            "greenhouse/example/telemetry/greenhouse2/storage_status": self._setter(
+            "farm/greenhouse2/telemetry/storage_status": self._setter(
                 self.g2, "storage_status", self._as_text
             ),
-            "greenhouse/example/telemetry/greenhouse2/router_status": self._setter(
+            "farm/greenhouse2/telemetry/router_status": self._setter(
                 self.g2, "router_status", self._as_text
             ),
-            "greenhouse/example/telemetry/greenhouse2/router_url": self._setter(
+            "farm/greenhouse2/telemetry/router_url": self._setter(
                 self.g2, "router_url", self._as_text
             ),
-            "greenhouse/example/telemetry/greenhouse2/wifi_rssi": self._setter(
+            "farm/greenhouse2/telemetry/wifi_rssi": self._setter(
                 self.g2, "wifi_rssi", self._as_int
             ),
-            "greenhouse/example/telemetry/greenhouse2/wifi_disconnect_reason": self._setter(
+            "farm/greenhouse2/telemetry/wifi_disconnect_reason": self._setter(
                 self.g2, "wifi_disconnect_reason", self._as_text
             ),
-            "greenhouse/example/status/greenhouse2": self._setter(
+            "farm/greenhouse2/status": self._setter(
                 self.g2, "router_status", self._as_text
             ),
-            "greenhouse/example/events/greenhouse2": self._handle_greenhouse2_event,
+            "farm/greenhouse2/events": self._handle_greenhouse2_event,
         }
 
     @classmethod
     def should_ignore_topic_payload(cls, topic: str, payload: Any) -> bool:
-        if topic != "greenhouse/example/events/greenhouse2":
+        if topic != "farm/greenhouse2/events":
             return False
         return cls._extract_greenhouse2_event_message(payload) is None
 

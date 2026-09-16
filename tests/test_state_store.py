@@ -10,7 +10,7 @@ def test_greenhouse1_mqtt_updates_active_state_after_replace() -> None:
 
     store.replace_greenhouse1(
         Greenhouse1State(
-            router_url="http://old-greenhouse-device.local",
+            router_url="http://192.168.0.48",
             zone2=ZoneState(state="ERROR_OLD"),
         )
     )
@@ -18,14 +18,14 @@ def test_greenhouse1_mqtt_updates_active_state_after_replace() -> None:
     assert store.g1 is not old_g1
 
     assert store.update_from_topic(
-        "greenhouse/example/telemetry/greenhouse1/router_url",
-        "http://greenhouse-device.local",
+        "farm/greenhouse1/telemetry/router_url",
+        "http://192.168.0.109",
     )
-    assert store.update_from_topic("greenhouse/example/telemetry/greenhouse1/zone2/temp", "33.1")
-    assert store.update_from_topic("greenhouse/example/telemetry/greenhouse1/zone2/humidity", "61.7")
-    assert store.update_from_topic("greenhouse/example/telemetry/greenhouse1/zone2/state", "PAUSE_NEW")
+    assert store.update_from_topic("farm/greenhouse1/telemetry/zone2/temp", "33.1")
+    assert store.update_from_topic("farm/greenhouse1/telemetry/zone2/humidity", "61.7")
+    assert store.update_from_topic("farm/greenhouse1/telemetry/zone2/state", "PAUSE_NEW")
 
-    assert store.g1.router_url == "http://greenhouse-device.local"
+    assert store.g1.router_url == "http://192.168.0.109"
     assert store.g1.zone2.temp == 33.1
     assert store.g1.zone2.humidity == 61.7
     assert store.g1.zone2.state == "PAUSE_NEW"

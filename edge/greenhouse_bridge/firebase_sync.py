@@ -8,10 +8,125 @@ from pathlib import Path
 from typing import Any
 
 from .config import BridgeConfig
-from .models import TelemetrySnapshot
+from .models import Greenhouse1ConfigState, Greenhouse2ConfigState, TelemetrySnapshot
 
 
 LOGGER = logging.getLogger("greenhouse_bridge.firebase")
+
+
+def build_g1_settings_payload(
+    config_state: Greenhouse1ConfigState,
+    *,
+    source: str,
+    updated_at: str,
+    router_url: str,
+    stale_after_sec: int,
+    capabilities: dict[str, bool],
+) -> dict[str, Any]:
+    """Build the versioned Android snapshot; web-form timer values stay seconds."""
+    return {
+        "schema_version": 1,
+        "greenhouse_id": "g1",
+        "source": source,
+        "updated_at": updated_at,
+        "stale_after_sec": stale_after_sec,
+        "controller": {
+            "identity": "g1",
+            "hardware": "waveshare_s3_relay6ch",
+            "router_url": router_url,
+        },
+        "units": {
+            "temperature": "celsius",
+            "timers": "seconds",
+            "wind_threshold": "raw_adc",
+            "rain_threshold": "raw_adc",
+        },
+        "supported": {
+            "zone1": True,
+            "zone2": True,
+            "general": True,
+            "serviceMotor": True,
+            "wind": bool(capabilities.get("windControl", False)),
+            "rain": bool(capabilities.get("rainControl", False)),
+            "water": bool(capabilities.get("waterControl", False)),
+        },
+        "values": {
+            "zone1": {
+                "openStartTemp": config_state.zone1.temp_open,
+                "tempStep": config_state.zone1.temp_step,
+                "closeHysteresis": config_state.zone1.hyst_close,
+                "maxTemp": config_state.zone1.max_temp_cap,
+            },
+            "zone2": {
+                "openStartTemp": config_state.zone2.temp_open,
+                "tempStep": config_state.zone2.temp_step,
+                "closeHysteresis": config_state.zone2.hyst_close,
+                "maxTemp": config_state.zone2.max_temp_cap,
+            },
+            "general": {
+                "dhtReadMs": config_state.system.sensor_sec,
+                "moveMs": config_state.system.move_sec,
+                "pauseMs": config_state.system.pause_sec,
+                "startupCloseMs": config_state.system.init_close_sec,
+                "switchMs": config_state.system.switch_sec,
+                "extraCloseMs": config_state.system.extra_close_sec,
+                "fullTravelMs": config_state.system.full_travel_sec,
+            },
+            "serviceMotor": {"serviceMotorMs": config_state.service_motor_sec},
+            "hardware": {
+                "wind": {
+                    "enabled": config_state.system.wind_enabled,
+                    "threshold": config_state.system.wind_alarm_threshold_adc,
+                },
+                "rain": {
+                    "enabled": config_state.system.rain_enabled,
+                    "threshold": config_state.system.rain_alarm_threshold_adc,
+                },
+                "water": {"enabled": config_state.system.water_enabled},
+            },
+        },
+    }
+
+
+def build_g2_settings_payload(
+    config_state: Greenhouse2ConfigState,
+    *,
+    source: str,
+    updated_at: str,
+    router_url: str,
+    stale_after_sec: int,
+) -> dict[str, Any]:
+    """Build the real single-zone G2 contract; web-form timer values stay seconds."""
+    return {
+        "schema_version": 1,
+        "greenhouse_id": "g2",
+        "source": source,
+        "updated_at": updated_at,
+        "stale_after_sec": stale_after_sec,
+        "controller": {
+            "identity": "g2",
+            "hardware": "esp32_single_zone_vents",
+            "router_url": router_url,
+        },
+        "units": {"temperature": "celsius", "timers": "seconds"},
+        "supported": {"zone": True, "general": True, "persistent": True},
+        "values": {
+            "zone": {
+                "tempOpen": config_state.temp_open,
+                "tempStep": config_state.temp_step,
+                "hystClose": config_state.hyst_close,
+                "maxTempCap": config_state.max_temp_cap,
+            },
+            "general": {
+                "sensorMs": config_state.sensor_sec,
+                "moveMs": config_state.move_sec,
+                "pauseMs": config_state.pause_sec,
+                "initCloseMs": config_state.init_close_sec,
+                "switchMs": config_state.switch_sec,
+                "extraCloseMs": config_state.extra_close_sec,
+            },
+        },
+    }
 
 
 class FirebaseSync:
@@ -26,6 +141,8 @@ class FirebaseSync:
         self._state_refs: dict[str, Any] = {}
         self._pending_refs: dict[str, Any] = {}
         self._history_refs: dict[str, Any] = {}
+        self._g1_settings_ref: Any | None = None
+        self._g2_settings_ref: Any | None = None
 
         if not config.firebase_enabled:
             return
@@ -69,6 +186,8 @@ class FirebaseSync:
             "g2": db.reference(config.firebase_g2_state_path, app=app),
             "t3": db.reference(config.firebase_t3_state_path, app=app),
         }
+        self._g1_settings_ref = db.reference(config.firebase_g1_settings_path, app=app)
+        self._g2_settings_ref = db.reference(config.firebase_g2_settings_path, app=app)
         self._pending_refs = {
             "g1": db.reference(config.firebase_g1_commands_pending_path, app=app),
             "g2": db.reference(config.firebase_g2_commands_pending_path, app=app),
@@ -79,14 +198,64 @@ class FirebaseSync:
         }
         self.enabled = True
         LOGGER.info(
-            "Firebase sync enabled: g1(state=%s pending=%s history=%s) g2(state=%s pending=%s history=%s) t3(state=%s)",
+            "Firebase sync enabled: g1(state=%s settings=%s pending=%s history=%s) g2(state=%s settings=%s pending=%s history=%s) t3(state=%s)",
             config.firebase_g1_state_path,
+            config.firebase_g1_settings_path,
             config.firebase_g1_commands_pending_path,
             config.firebase_g1_commands_history_path,
             config.firebase_g2_state_path,
+            config.firebase_g2_settings_path,
             config.firebase_g2_commands_pending_path,
             config.firebase_g2_commands_history_path,
             config.firebase_t3_state_path,
+        )
+
+    def publish_g1_settings(
+        self,
+        config_state: Greenhouse1ConfigState,
+        *,
+        updated_at: str,
+        router_url: str,
+        capabilities: dict[str, bool],
+    ) -> None:
+        if not self.enabled or self._g1_settings_ref is None:
+            return
+        payload = build_g1_settings_payload(
+            config_state,
+            source=self.config.firebase_processing_by,
+            updated_at=updated_at,
+            router_url=router_url,
+            stale_after_sec=self.config.firebase_g1_settings_stale_sec,
+            capabilities=capabilities,
+        )
+        self._g1_settings_ref.set(payload)
+        LOGGER.info(
+            "Published G1 settings snapshot path=%s router_url=%s",
+            self.config.firebase_g1_settings_path,
+            router_url,
+        )
+
+    def publish_g2_settings(
+        self,
+        config_state: Greenhouse2ConfigState,
+        *,
+        updated_at: str,
+        router_url: str,
+    ) -> None:
+        if not self.enabled or self._g2_settings_ref is None:
+            return
+        payload = build_g2_settings_payload(
+            config_state,
+            source=self.config.firebase_processing_by,
+            updated_at=updated_at,
+            router_url=router_url,
+            stale_after_sec=self.config.firebase_g2_settings_stale_sec,
+        )
+        self._g2_settings_ref.set(payload)
+        LOGGER.info(
+            "Published G2 settings snapshot path=%s router_url=%s",
+            self.config.firebase_g2_settings_path,
+            router_url,
         )
 
     def publish_g1_snapshot(self, snapshot: TelemetrySnapshot, reason: str) -> None:
