@@ -1,3 +1,4 @@
 cryptography>=43.0.0
 paho-mqtt>=2.1.0
 firebase-admin>=7.1.0
+tinytuya==1.21.2

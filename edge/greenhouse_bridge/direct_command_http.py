@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+from ipaddress import ip_address, ip_network
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
@@ -24,10 +25,14 @@ class DirectCommandHttpServer:
         host: str,
         port: int,
         handle_packet: Callable[[str], dict[str, Any]],
+        handle_local: Callable[[str], dict[str, Any]] | None = None,
+        local_network: str = "192.168.0.0/24",
     ) -> None:
         self.host = host
         self.port = port
         self._handle_packet = handle_packet
+        self._handle_local = handle_local
+        self._local_network = ip_network(local_network) if handle_local else None
         self._server: _BridgeHttpServer | None = None
         self._thread: Thread | None = None
 
@@ -36,6 +41,8 @@ class DirectCommandHttpServer:
             return
         server = _BridgeHttpServer((self.host, self.port), _BridgeHttpHandler)
         server.packet_handler = self._handle_packet
+        server.local_handler = self._handle_local
+        server.local_network = self._local_network
         thread = Thread(
             target=server.serve_forever,
             name="greenhouse-bridge-direct-http",
@@ -63,6 +70,7 @@ class _BridgeHttpServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     packet_handler: Callable[[str], dict[str, Any]]
+    local_handler: Callable[[str], dict[str, Any]] | None
 
 
 class _BridgeHttpHandler(BaseHTTPRequestHandler):
@@ -85,6 +93,23 @@ class _BridgeHttpHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         started_at = monotonic()
         parsed = urlparse(self.path)
+        if parsed.path == "/api/local" and self.server.local_handler is not None:
+            if ip_address(self.client_address[0]) not in self.server.local_network:
+                self._write_json(HTTPStatus.FORBIDDEN, {"ok": False})
+                return
+            self.connection.settimeout(10)
+            try:
+                packet = self._extract_packet()
+                result = self.server.local_handler(packet)
+            except (ValueError, TimeoutError):
+                self._write_json(HTTPStatus.BAD_REQUEST, {"ok": False})
+                return
+            except Exception:
+                LOGGER.exception("Local request failed")
+                self._write_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False})
+                return
+            self._write_json(HTTPStatus.OK, result)
+            return
         content_length_header = self.headers.get("Content-Length", "0").strip() or "0"
         content_length = None
         try:

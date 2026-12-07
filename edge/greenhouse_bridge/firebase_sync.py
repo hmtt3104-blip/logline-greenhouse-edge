@@ -8,7 +8,17 @@ from pathlib import Path
 from typing import Any
 
 from .config import BridgeConfig
-from .models import Greenhouse1ConfigState, Greenhouse2ConfigState, TelemetrySnapshot
+from .g1_history import (
+    bucket_epoch_ms,
+    build_g1_history_payload,
+    has_temperature_measurement,
+)
+from .models import (
+    Greenhouse1ConfigState,
+    Greenhouse1State,
+    Greenhouse2ConfigState,
+    TelemetrySnapshot,
+)
 
 
 LOGGER = logging.getLogger("greenhouse_bridge.firebase")
@@ -143,6 +153,9 @@ class FirebaseSync:
         self._history_refs: dict[str, Any] = {}
         self._g1_settings_ref: Any | None = None
         self._g2_settings_ref: Any | None = None
+        self._g1_history_ref: Any | None = None
+        self._system_refs: dict[str, Any] = {}
+        self.tuya_ref: Any | None = None
 
         if not config.firebase_enabled:
             return
@@ -181,6 +194,7 @@ class FirebaseSync:
                 name=app_name,
             )
 
+        self.tuya_ref = db.reference("greenhouses/tuya", app=app)
         self._state_refs = {
             "g1": db.reference(config.firebase_g1_state_path, app=app),
             "g2": db.reference(config.firebase_g2_state_path, app=app),
@@ -188,6 +202,8 @@ class FirebaseSync:
         }
         self._g1_settings_ref = db.reference(config.firebase_g1_settings_path, app=app)
         self._g2_settings_ref = db.reference(config.firebase_g2_settings_path, app=app)
+        if config.g1_history_enabled:
+            self._g1_history_ref = db.reference(config.firebase_g1_history_path, app=app)
         self._pending_refs = {
             "g1": db.reference(config.firebase_g1_commands_pending_path, app=app),
             "g2": db.reference(config.firebase_g2_commands_pending_path, app=app),
@@ -196,11 +212,21 @@ class FirebaseSync:
             "g1": db.reference(config.firebase_g1_commands_history_path, app=app),
             "g2": db.reference(config.firebase_g2_commands_history_path, app=app),
         }
+        self._system_refs = {
+            key: db.reference(path, app=app)
+            for key, path in (
+                ("watchdog", "greenhouses/watchdog/status"),
+                ("watchdog_alerts", "greenhouses/watchdog/alerts/current"),
+                ("advisor", "greenhouses/advisor/status"),
+                ("advisor_report", "greenhouses/advisor/reports/current"),
+            )
+        }
         self.enabled = True
         LOGGER.info(
-            "Firebase sync enabled: g1(state=%s settings=%s pending=%s history=%s) g2(state=%s settings=%s pending=%s history=%s) t3(state=%s)",
+            "Firebase sync enabled: g1(state=%s settings=%s samples=%s pending=%s command_history=%s) g2(state=%s settings=%s pending=%s command_history=%s) t3(state=%s)",
             config.firebase_g1_state_path,
             config.firebase_g1_settings_path,
+            config.firebase_g1_history_path if config.g1_history_enabled else "<disabled>",
             config.firebase_g1_commands_pending_path,
             config.firebase_g1_commands_history_path,
             config.firebase_g2_state_path,
@@ -234,6 +260,105 @@ class FirebaseSync:
             self.config.firebase_g1_settings_path,
             router_url,
         )
+
+    def publish_g1_history_sample(
+        self,
+        state: Greenhouse1State,
+        *,
+        sampled_at: str,
+        sampled_at_epoch_ms: int,
+    ) -> str | None:
+        if (
+            not self.enabled
+            or not self.config.g1_history_enabled
+            or self._g1_history_ref is None
+        ):
+            return None
+
+        bucket_start = bucket_epoch_ms(
+            sampled_at_epoch_ms,
+            self.config.g1_history_interval_sec,
+        )
+        payload = build_g1_history_payload(
+            state,
+            sampled_at=sampled_at,
+            sampled_at_epoch_ms=sampled_at_epoch_ms,
+            bucket_start_epoch_ms=bucket_start,
+            source=self.config.firebase_processing_by,
+        )
+        if not has_temperature_measurement(payload):
+            LOGGER.warning("Skipped G1 history sample without a valid temperature")
+            return None
+
+        sample_key = str(bucket_start)
+        self._g1_history_ref.child(sample_key).set(payload)
+        LOGGER.info(
+            "Published G1 history sample key=%s path=%s",
+            sample_key,
+            self.config.firebase_g1_history_path,
+        )
+        return sample_key
+
+    def delete_g1_history_before(self, cutoff_epoch_ms: int) -> int:
+        if (
+            not self.enabled
+            or not self.config.g1_history_enabled
+            or self._g1_history_ref is None
+        ):
+            return 0
+
+        last_expired_key = str(max(0, int(cutoff_epoch_ms) - 1))
+        raw = self._g1_history_ref.order_by_key().end_at(last_expired_key).get() or {}
+        if not isinstance(raw, dict):
+            return 0
+
+        expired_keys = {
+            str(key): None
+            for key in raw
+            if str(key).isdigit() and int(str(key)) < int(cutoff_epoch_ms)
+        }
+        if not expired_keys:
+            return 0
+
+        self._g1_history_ref.update(expired_keys)
+        LOGGER.info(
+            "Deleted %s expired G1 history samples before %s",
+            len(expired_keys),
+            cutoff_epoch_ms,
+        )
+        return len(expired_keys)
+
+    def read_g1_history_since(self, cutoff_ms: int) -> dict[str, Any]:
+        if not self.enabled or self._g1_history_ref is None:
+            return {}
+        data = self._g1_history_ref.order_by_key().start_at(str(cutoff_ms)).get()
+        return data if isinstance(data, dict) else {}
+
+    def sync_g1_history(self, samples: dict[str, Any]) -> bool:
+        if not self.enabled or self._g1_history_ref is None:
+            return False
+        self._g1_history_ref.update(samples)
+        return True
+
+    def sync_local_settings(self, greenhouse_key: str, payload: dict[str, Any]) -> None:
+        reference = self._g1_settings_ref if greenhouse_key == "g1" else self._g2_settings_ref
+        if self.enabled and reference is not None:
+            reference.set(payload)
+
+    def mirror_local_result(self, greenhouse_key: str, result: dict[str, Any]) -> bool:
+        history_ref = self._history_ref_for(greenhouse_key)
+        if not self.enabled or history_ref is None:
+            return False
+        document = dict(result)
+        document["command_id"] = document.pop("cmd_id")
+        document["source"] = "android_local"
+        history_ref.child(document["command_id"]).set(document)
+        return True
+
+    def read_cached_system_status(self) -> dict[str, Any] | None:
+        if not self.enabled:
+            return None
+        return {key: reference.get() for key, reference in self._system_refs.items()}
 
     def publish_g2_settings(
         self,
@@ -334,7 +459,11 @@ class FirebaseSync:
 
         ordered = sorted(
             raw_pending.items(),
-            key=lambda item: self._command_sort_key(item[0], item[1]),
+            key=lambda item: (
+                0 if self.config.local_access_enabled and isinstance(item[1], dict)
+                and item[1].get("action") in ("stop", "aux_stop") else 1,
+                self._command_sort_key(item[0], item[1]),
+            ),
         )
         for command_id, raw_command in ordered:
             if not isinstance(raw_command, dict):

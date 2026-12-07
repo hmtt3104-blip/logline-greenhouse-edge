@@ -1,0 +1,27 @@
+{
+  "channel_id": {
+    ".read": false,
+    ".write": false
+  },
+  "channels": {
+    "$channel": {
+      "snapshot": {
+        ".read": "$channel === root.child('greenhouses').child('tuya').child('channel_id').val()"
+      },
+      "pending": {
+        "$id": {
+          ".write": "$channel === root.child('greenhouses').child('tuya').child('channel_id').val() && !data.exists() && newData.isString() && newData.val().length <= 4000 && $id.matches(/^[a-z0-9_-]{1,40}$/)",
+          ".validate": "newData.val().beginsWith('GHB1|')"
+        }
+      },
+      "results": {
+        ".indexOn": [
+          "finished_ms"
+        ],
+        "$id": {
+          ".read": "$channel === root.child('greenhouses').child('tuya').child('channel_id').val()"
+        }
+      }
+    }
+  }
+}

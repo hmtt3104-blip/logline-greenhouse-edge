@@ -27,12 +27,19 @@ class BridgeConfig:
     app_to_pi_key_b64: str = ""
     command_polling_enabled: bool = True
     legacy_command_ingress_enabled: bool = True
+    local_access_enabled: bool = False
+    local_read_only: bool = True
+    local_database_path: str = "local-data/greenhouse.sqlite3"
+    local_access_network: str = "192.168.0.0/24"
+    local_app_to_pi_key_b64: str = ""
+    local_pi_to_app_key_b64: str = ""
     firebase_enabled: bool = False
     firebase_database_url: str = ""
     firebase_service_account_json: str = ""
     greenhouse_id: str = "g2"
     firebase_g1_state_path: str = "greenhouses/g1/state"
     firebase_g1_settings_path: str = "greenhouses/g1/settings"
+    firebase_g1_history_path: str = "greenhouses/g1/history/samples"
     firebase_g1_commands_pending_path: str = "greenhouses/g1/commands/pending"
     firebase_g1_commands_history_path: str = "greenhouses/g1/commands/history"
     firebase_g2_state_path: str = "greenhouses/g2/state"
@@ -49,6 +56,11 @@ class BridgeConfig:
     firebase_g1_settings_stale_sec: int = 180
     firebase_g2_settings_refresh_sec: int = 60
     firebase_g2_settings_stale_sec: int = 180
+    g1_history_enabled: bool = False
+    g1_history_interval_sec: int = 300
+    g1_history_retention_days: int = 35
+    g1_history_cleanup_interval_sec: int = 21600
+    g1_history_source_stale_sec: int = 60
     g1_schedule_enabled: bool = False
     g1_schedule_timezone: str = "Europe/Kyiv"
     g1_schedule_morning_hour: int = 6
@@ -101,6 +113,12 @@ class BridgeConfig:
                     "0" if cls._bool_env(os.getenv(f"{prefix}FIREBASE_ENABLED", "0")) else "1",
                 )
             ),
+            local_access_enabled=cls._bool_env(os.getenv(f"{prefix}LOCAL_ACCESS_ENABLED", "0")),
+            local_read_only=cls._bool_env(os.getenv(f"{prefix}LOCAL_READ_ONLY", "1")),
+            local_database_path=os.getenv(f"{prefix}LOCAL_DATABASE_PATH", "local-data/greenhouse.sqlite3"),
+            local_access_network=os.getenv(f"{prefix}LOCAL_ACCESS_NETWORK", "192.168.0.0/24"),
+            local_app_to_pi_key_b64=os.getenv(f"{prefix}LOCAL_APP_TO_PI_KEY_B64", ""),
+            local_pi_to_app_key_b64=os.getenv(f"{prefix}LOCAL_PI_TO_APP_KEY_B64", ""),
             firebase_enabled=cls._bool_env(
                 os.getenv(f"{prefix}FIREBASE_ENABLED", "0")
             ),
@@ -119,6 +137,13 @@ class BridgeConfig:
                     "greenhouses/g1/settings",
                 ).strip()
                 or "greenhouses/g1/settings"
+            ),
+            firebase_g1_history_path=(
+                os.getenv(
+                    f"{prefix}FIREBASE_G1_HISTORY_PATH",
+                    "greenhouses/g1/history/samples",
+                ).strip()
+                or "greenhouses/g1/history/samples"
             ),
             firebase_g1_commands_pending_path=(
                 os.getenv(
@@ -193,6 +218,22 @@ class BridgeConfig:
             ),
             firebase_g2_settings_stale_sec=max(
                 60, int(os.getenv(f"{prefix}G2_SETTINGS_STALE_SEC", "180"))
+            ),
+            g1_history_enabled=cls._bool_env(
+                os.getenv(f"{prefix}G1_HISTORY_ENABLED", "0")
+            ),
+            g1_history_interval_sec=max(
+                60, int(os.getenv(f"{prefix}G1_HISTORY_INTERVAL_SEC", "300"))
+            ),
+            g1_history_retention_days=max(
+                1, int(os.getenv(f"{prefix}G1_HISTORY_RETENTION_DAYS", "35"))
+            ),
+            g1_history_cleanup_interval_sec=max(
+                300,
+                int(os.getenv(f"{prefix}G1_HISTORY_CLEANUP_INTERVAL_SEC", "21600")),
+            ),
+            g1_history_source_stale_sec=max(
+                15, int(os.getenv(f"{prefix}G1_HISTORY_SOURCE_STALE_SEC", "60"))
             ),
             g1_schedule_enabled=cls._bool_env(
                 os.getenv(f"{prefix}G1_SCHEDULE_ENABLED", "0")

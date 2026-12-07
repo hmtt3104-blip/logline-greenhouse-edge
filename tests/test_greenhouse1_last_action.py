@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import patch
+from unittest.mock import call, patch
+from urllib.error import URLError
 
 from greenhouse_bridge.crypto import CryptoBox
 from greenhouse_bridge.greenhouse1_http import Greenhouse1HttpClient
@@ -58,6 +59,32 @@ def test_http_refresh_keeps_last_action_when_partial_payload_omits_it() -> None:
 
     assert refreshed.zone1.last_action == "Повне закриття завершено"
     assert refreshed.zone2.last_action == "Крок закривання завершено"
+
+
+def test_http_refresh_recovers_when_previous_router_address_is_unreachable() -> None:
+    client = Greenhouse1HttpClient("http://192.0.2.107", timeout_sec=1.0)
+    previous = Greenhouse1State(router_url="http://192.0.2.126")
+    response = _Response({
+        "z1State": "PAUSE",
+        "z2State": "PAUSE",
+        "z1TempRaw": 8.6,
+        "z2TempRaw": 8.8,
+        "routerUrl": previous.router_url,
+    })
+
+    with patch(
+        "greenhouse_bridge.greenhouse1_http.urlopen",
+        side_effect=[URLError("No route to host"), response],
+    ) as request:
+        refreshed = client.refresh(previous, "2026-11-24T14:18:30Z")
+
+    assert request.call_args_list == [
+        call("http://192.0.2.126/status", timeout=1.0),
+        call("http://192.0.2.107/status", timeout=1.0),
+    ]
+    assert refreshed.router_url == "http://192.0.2.107"
+    assert refreshed.zone1.temp == 8.6
+    assert refreshed.zone2.temp == 8.8
 
 
 def test_compact_zone_carries_last_action() -> None:

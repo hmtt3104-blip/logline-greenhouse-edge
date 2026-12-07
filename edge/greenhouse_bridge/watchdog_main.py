@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from datetime import datetime, timezone
 from time import sleep
 
@@ -10,6 +13,7 @@ from .watchdog_config import WatchdogConfig
 from .watchdog_firebase import WatchdogFirebaseWriter
 from .watchdog_mqtt import WatchdogMqttListener
 from .watchdog_overrides import WatchdogOverrides
+from .local_runtime import record_local_watchdog
 
 LOGGER = logging.getLogger("greenhouse_bridge.watchdog.main")
 
@@ -46,16 +50,36 @@ def run(cfg: WatchdogConfig) -> int:
         LOGGER.info("DRY RUN: Firebase writes are disabled. Alerts will only be logged.")
 
     tracker = AlertTracker()
+    local_path = None
+    if os.getenv("GREENHOUSE_BRIDGE_LOCAL_ACCESS_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}:
+        local_path = Path(os.getenv("GREENHOUSE_BRIDGE_LOCAL_DATABASE_PATH", "local-data/greenhouse.sqlite3")).expanduser()
+    publisher = ThreadPoolExecutor(max_workers=1) if local_path else None
+    publication = None
 
     try:
         while True:
             try:
-                _run_one_cycle(cfg, listener, tracker, firebase_writer)
+                payload, current, newly_resolved = _run_one_cycle(
+                    cfg, listener, tracker, firebase_writer if local_path is None else None
+                )
+                if local_path is not None:
+                    record_local_watchdog(local_path, {
+                        "watchdog": {
+                            "online": True, "updated_at": payload["ts"], "source": cfg.firebase_source,
+                            "mqtt_connected": payload["mqtt_connected"],
+                            "active_alerts_count": payload["active_alerts_count"],
+                        },
+                        "watchdog_alerts": {alert.id: alert.to_dict() for alert in current},
+                    })
+                if publisher is not None and (publication is None or publication.done()):
+                    publication = publisher.submit(_publish_cloud, firebase_writer, payload, current, newly_resolved)
             except Exception:  # pragma: no cover - defensive, must never crash the loop
                 LOGGER.exception("Watchdog cycle failed; will retry next interval")
             sleep(cfg.check_interval_sec)
     finally:
         listener.stop()
+        if publisher is not None:
+            publisher.shutdown(wait=False, cancel_futures=True)
 
     return 0  # pragma: no cover - unreachable, loop runs forever
 
@@ -65,7 +89,7 @@ def _run_one_cycle(
     listener: WatchdogMqttListener,
     tracker: AlertTracker,
     firebase_writer: WatchdogFirebaseWriter | None,
-) -> None:
+):
     snap = listener.snapshot()
     overrides = WatchdogOverrides.load(cfg.overrides_path)
     alerts = evaluate(cfg, snap, overrides=overrides)
@@ -82,15 +106,19 @@ def _run_one_cycle(
 
     if cfg.dry_run:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
-        return
+    else:
+        _publish_cloud(firebase_writer, payload, current, newly_resolved)
+    return payload, current, newly_resolved
 
+
+def _publish_cloud(firebase_writer, payload, current, newly_resolved):
     if firebase_writer is None or not firebase_writer.enabled:
         return
 
     try:
         firebase_writer.publish_status(
-            mqtt_connected=listener.is_connected,
-            active_alerts_count=tracker.active_count,
+            mqtt_connected=payload["mqtt_connected"],
+            active_alerts_count=payload["active_alerts_count"],
             updated_at=payload["ts"],
         )
         firebase_writer.publish_current_alerts(current)

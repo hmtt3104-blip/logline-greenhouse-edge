@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from threading import Event
 from typing import Any, Callable
 
@@ -96,6 +97,10 @@ class MqttBridge:
         self._client.loop_stop()
         self._client.disconnect()
         self._client = None
+
+    def publish_tuya_state(self, alias: str, state: dict[str, Any]) -> None:
+        if self._client is not None and self._client.is_connected():
+            self._client.publish(f"farm/tuya/{alias}/state", json.dumps(state), qos=1, retain=True)
 
     def handle_message(self, topic: str, payload: Any, *, retained: bool = False) -> None:
         if self.state_store.should_ignore_topic_payload(topic, payload):

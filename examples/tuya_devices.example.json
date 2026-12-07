@@ -1,0 +1,13 @@
+{
+  "devices": {
+    "outlet-1": {
+      "name": "Розетка 1",
+      "kind": "outlet",
+      "address": "YOUR_TUYA_LAN_IP",
+      "device_id": "YOUR_TUYA_DEVICE_ID",
+      "local_key": "YOUR_TUYA_LOCAL_KEY",
+      "version": 3.5,
+      "mac": "YOUR_TUYA_MAC"
+    }
+  }
+}

@@ -23,11 +23,19 @@ class Greenhouse1HttpClient:
 
     def refresh(self, previous: Greenhouse1State, now_iso: str) -> Greenhouse1State:
         endpoint = self._normalize_base_url(previous.router_url or self.base_url)
-        with urlopen(urljoin(endpoint, "status"), timeout=self.timeout_sec) as response:
-            payload = json.loads(response.read().decode("utf-8", errors="replace"))
-
-        if not isinstance(payload, dict):
-            raise RuntimeError("Unexpected /status payload")
+        try:
+            payload = self._fetch_status(endpoint)
+            router_url = self._as_text(payload.get("routerUrl")) or endpoint.rstrip("/")
+        except (OSError, ValueError, RuntimeError):
+            configured_endpoint = self._normalize_base_url(self.base_url) if self.base_url else None
+            if configured_endpoint is None or configured_endpoint == endpoint:
+                raise
+            # The IP watchdog keeps the configured address current. Confirm the
+            # two-zone status before replacing a stale address from telemetry.
+            payload = self._fetch_status(configured_endpoint)
+            if not {"z1State", "z2State"}.issubset(payload):
+                raise RuntimeError("Configured endpoint did not return G1 status")
+            router_url = configured_endpoint.rstrip("/")
 
         router_status = self._as_text(payload.get("routerBanner"))
         if router_status is None:
@@ -40,7 +48,7 @@ class Greenhouse1HttpClient:
             water=self._as_text(payload.get("water")),
             shade_state=self._as_text(payload.get("auxState")) or self._as_text(payload.get("shadeState")),
             router_status=router_status,
-            router_url=self._as_text(payload.get("routerUrl")) or endpoint.rstrip("/"),
+            router_url=router_url,
             wifi_rssi=self._as_int(payload.get("wifiRssi")),
             reset_reason=self._as_text(payload.get("resetReason")),
             wifi_disconnect_reason=self._as_text(payload.get("wifiLastDisconnect")),
@@ -49,6 +57,13 @@ class Greenhouse1HttpClient:
             zone1=self._parse_zone(payload, prefix="z1", previous=previous.zone1),
             zone2=self._parse_zone(payload, prefix="z2", previous=previous.zone2),
         )
+
+    def _fetch_status(self, endpoint: str) -> dict[str, object]:
+        with urlopen(urljoin(endpoint, "status"), timeout=self.timeout_sec) as response:
+            payload = json.loads(response.read().decode("utf-8", errors="replace"))
+        if not isinstance(payload, dict):
+            raise RuntimeError("Unexpected /status payload")
+        return payload
 
     def _parse_zone(
         self,

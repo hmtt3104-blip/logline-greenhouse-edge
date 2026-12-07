@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import json
 import logging
+from copy import deepcopy
 from datetime import datetime, timezone
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 from threading import Event, Lock, Thread
 from typing import Any
 
@@ -13,7 +14,9 @@ from .controller_http import HttpController
 from .crypto import CryptoBox
 from .device_config_http import DeviceConfigHttpClient
 from .direct_command_http import DirectCommandHttpServer
-from .firebase_sync import FirebaseSync
+from .firebase_sync import FirebaseSync, build_g1_settings_payload, build_g2_settings_payload
+from .local_bridge import LocalBridge
+from .g1_history import is_fresh_g1_state
 from .greenhouse1_http import Greenhouse1HttpClient
 from .g1_settings_schedule import G1SettingsScheduleManager
 from .models import CommandRequest
@@ -68,8 +71,10 @@ class GreenhouseBridgeApp:
         self.firebase_sync = firebase_sync
         self.perf_logger = get_performance_logger()
         self._runtime_lock = Lock()
+        self._background_snapshot_lock = Lock()
         self._stop_event = Event()
         self._last_reactive_snapshot_at = 0.0
+        self.local_bridge = LocalBridge(self) if config.local_access_enabled else None
         self.g1_settings_schedule = (
             G1SettingsScheduleManager(
                 config=config,
@@ -88,6 +93,13 @@ class GreenhouseBridgeApp:
         if self.direct_command_http is not None:
             self.direct_command_http.start()
         self._start_greenhouse1_status_worker()
+        if self.local_bridge is None or self.config.local_read_only:
+            self._start_g1_history_worker()
+        if self.local_bridge:
+            if self.local_bridge.tuya is not None:
+                self.local_bridge.tuya.start()
+            Thread(target=self.local_bridge.collect_history, name="local-history", daemon=True).start()
+            Thread(target=self.local_bridge.sync_cloud, name="local-cloud-sync", daemon=True).start()
         self._start_g1_settings_worker()
         self._start_g1_schedule_worker()
         self._start_g2_settings_worker()
@@ -97,6 +109,7 @@ class GreenhouseBridgeApp:
         command_polling_enabled = (
             self.config.command_polling_enabled
             and self.config.legacy_command_ingress_enabled
+            and self.local_bridge is None
         )
 
         try:
@@ -183,11 +196,24 @@ class GreenhouseBridgeApp:
         )
         thread.start()
 
+    def _start_g1_history_worker(self) -> None:
+        if (
+            not self.config.g1_history_enabled
+            or self.firebase_sync is None
+            or not self.firebase_sync.enabled
+        ):
+            return
+
+        Thread(
+            target=self._g1_history_worker,
+            name="greenhouse-bridge-g1-history",
+            daemon=True,
+        ).start()
+
     def _start_g1_settings_worker(self) -> None:
         if (
-            self.firebase_sync is None
-            or not self.firebase_sync.enabled
-            or self.device_config_http is None
+            self.device_config_http is None
+            or (self.local_bridge is None and (self.firebase_sync is None or not self.firebase_sync.enabled))
         ):
             return
         Thread(
@@ -198,9 +224,8 @@ class GreenhouseBridgeApp:
 
     def _start_g2_settings_worker(self) -> None:
         if (
-            self.firebase_sync is None
-            or not self.firebase_sync.enabled
-            or self.device_config_http is None
+            self.device_config_http is None
+            or (self.local_bridge is None and (self.firebase_sync is None or not self.firebase_sync.enabled))
         ):
             return
         Thread(
@@ -237,6 +262,58 @@ class GreenhouseBridgeApp:
                 LOGGER.exception("Failed to refresh Greenhouse 1 state via ESP32 /status")
             self._stop_event.wait(poll_interval)
 
+    def _g1_history_worker(self) -> None:
+        sample_interval_sec = max(60, int(self.config.g1_history_interval_sec))
+        cleanup_interval_sec = max(
+            300,
+            int(self.config.g1_history_cleanup_interval_sec),
+        )
+        retention_ms = max(1, int(self.config.g1_history_retention_days)) * 86_400_000
+        next_sample_at = monotonic()
+        next_cleanup_at = monotonic()
+
+        while not self._stop_event.is_set():
+            now_monotonic = monotonic()
+
+            if now_monotonic >= next_sample_at:
+                sample_written = False
+                try:
+                    now_utc = datetime.now(timezone.utc)
+                    with self._runtime_lock:
+                        g1_state = deepcopy(self.state_store.g1)
+                    if is_fresh_g1_state(
+                        g1_state,
+                        now=now_utc,
+                        max_age_sec=self.config.g1_history_source_stale_sec,
+                    ):
+                        sample_key = self.firebase_sync.publish_g1_history_sample(
+                            g1_state,
+                            sampled_at=now_utc.isoformat(),
+                            sampled_at_epoch_ms=int(now_utc.timestamp() * 1000),
+                        )
+                        sample_written = sample_key is not None
+                    else:
+                        LOGGER.warning(
+                            "Skipped G1 history sample because source telemetry is stale"
+                        )
+                except Exception:
+                    LOGGER.exception("Failed to publish G1 history sample")
+
+                next_sample_at = now_monotonic + (
+                    sample_interval_sec if sample_written else min(sample_interval_sec, 10)
+                )
+
+            if now_monotonic >= next_cleanup_at:
+                try:
+                    cutoff_epoch_ms = int(time() * 1000) - retention_ms
+                    self.firebase_sync.delete_g1_history_before(cutoff_epoch_ms)
+                except Exception:
+                    LOGGER.exception("Failed to clean expired G1 history samples")
+                next_cleanup_at = now_monotonic + cleanup_interval_sec
+
+            next_due_at = min(next_sample_at, next_cleanup_at)
+            self._stop_event.wait(max(0.5, min(5.0, next_due_at - monotonic())))
+
     def _g1_settings_worker(self) -> None:
         refresh_sec = max(15, int(self.config.firebase_g1_settings_refresh_sec))
         while not self._stop_event.is_set():
@@ -272,7 +349,8 @@ class GreenhouseBridgeApp:
                 self._stop_event.wait(2.0)
                 continue
             try:
-                with self._runtime_lock:
+                lock = self.local_bridge.store.control_lock if self.local_bridge else self._runtime_lock
+                with lock:
                     changed = self.g1_settings_schedule.reconcile()
                 if changed:
                     self._publish_g1_settings_snapshot()
@@ -355,7 +433,7 @@ class GreenhouseBridgeApp:
             return self._handle_command_packet(packet)
 
     def handle_direct_command_packet(self, packet: str) -> dict[str, Any]:
-        if not self.config.legacy_command_ingress_enabled:
+        if self.local_bridge is not None or not self.config.legacy_command_ingress_enabled:
             return {
                 "ok": False,
                 "status": "disabled",
@@ -406,6 +484,27 @@ class GreenhouseBridgeApp:
                     now_iso=self._now_iso(),
                     detail="Invalid Firebase command payload.",
                     error_message=str(exc),
+                )
+            return
+
+        if self.local_bridge is not None and not self.config.local_read_only:
+            command.params.pop("android_action", None)
+            result = self.local_bridge.execute(command, "firebase")
+            cloud = self.firebase_sync
+            if cloud is not None:
+                for stage in result.get("history", []):
+                    if stage["status"] in {"sent_to_esp", "esp_ack"}:
+                        cloud.update_active_command(
+                            greenhouse_key=greenhouse_key, command_id=command_id,
+                            status=stage["status"], now_iso=stage["ts"], detail=stage["detail"],
+                            extra_fields={"device_state": result.get("device_state", {})},
+                        )
+                status = result["status"]
+                cloud.complete_command(
+                    greenhouse_key=greenhouse_key, command_id=command_id,
+                    status=status if status in {"done", "expired"} else "error",
+                    now_iso=self._now_iso(), detail=result.get("detail"),
+                    device_state=result.get("device_state"),
                 )
             return
 
@@ -596,7 +695,8 @@ class GreenhouseBridgeApp:
             internal_action = "step_close"
 
         target = str(firebase_command.get("target") or self.config.greenhouse_id).strip()
-        if not (target.startswith("g1") or target.startswith("g2")):
+        if not (target.startswith("g1") or target.startswith("g2") or
+                (target == "bridge" and internal_action == "refresh_configs" and self.local_bridge)):
             raise ValueError(f"unsupported_target:{target}")
 
         created_at = str(firebase_command.get("created_at") or self._now_iso())
@@ -639,6 +739,8 @@ class GreenhouseBridgeApp:
 
     def _start_background_snapshot(self, reason: str) -> None:
         """Avoid blocking direct HTTP responses on snapshot delivery."""
+        if self.local_bridge is not None and not self._background_snapshot_lock.acquire(blocking=False):
+            return
         thread = Thread(
             target=self._send_snapshot_in_background,
             args=(reason,),
@@ -652,6 +754,9 @@ class GreenhouseBridgeApp:
             self._send_snapshot(reason=reason)
         except Exception:  # pragma: no cover - depends on live network state
             LOGGER.exception("Background snapshot failed for reason=%s", reason)
+        finally:
+            if self.local_bridge is not None:
+                self._background_snapshot_lock.release()
 
     def _handle_command_packet(self, packet: str) -> dict[str, Any]:
         history: list[dict[str, Any]] = []
@@ -1001,7 +1106,36 @@ class GreenhouseBridgeApp:
             return self.device_config_http.verify_g2_update(command.params)
         return {}
 
+    def _cache_local_settings(self, target: str) -> dict[str, Any]:
+        controller = self.state_store.g1 if target == "g1" else self.state_store.g2
+        if self.device_config_http is None or not controller.router_url:
+            raise ValueError("Settings require a live controller URL")
+        fields = {
+            "source": self.config.firebase_processing_by,
+            "updated_at": self._now_iso(),
+            "router_url": controller.router_url,
+        }
+        if target == "g1":
+            config_state = self.device_config_http.fetch_g1()
+            payload = build_g1_settings_payload(
+                config_state, **fields, capabilities=self.device_config_http.g1_capabilities(),
+                stale_after_sec=self.config.firebase_g1_settings_stale_sec,
+            )
+        else:
+            config_state = self.device_config_http.fetch_g2()
+            payload = build_g2_settings_payload(
+                config_state, **fields, stale_after_sec=self.config.firebase_g2_settings_stale_sec,
+            )
+        if self.local_bridge is not None:
+            self.local_bridge.store.cache_system(f"{target}_settings", payload)
+        return payload
+
     def _publish_g1_settings_snapshot(self) -> None:
+        if self.local_bridge is not None:
+            payload = self._cache_local_settings("g1")
+            if self.firebase_sync is not None:
+                self.firebase_sync.sync_local_settings("g1", payload)
+            return
         if self.firebase_sync is None or self.device_config_http is None:
             return
         router_url = self.state_store.g1.router_url
@@ -1018,6 +1152,11 @@ class GreenhouseBridgeApp:
         )
 
     def _publish_g2_settings_snapshot(self) -> None:
+        if self.local_bridge is not None:
+            payload = self._cache_local_settings("g2")
+            if self.firebase_sync is not None:
+                self.firebase_sync.sync_local_settings("g2", payload)
+            return
         if self.firebase_sync is None or self.device_config_http is None:
             return
         router_url = self.state_store.g2.router_url
@@ -1099,6 +1238,8 @@ def build_app(config: BridgeConfig) -> GreenhouseBridgeApp:
         host=config.direct_control_host,
         port=config.direct_control_port,
         handle_packet=app.handle_direct_command_packet,
+        handle_local=app.local_bridge.handle if app.local_bridge else None,
+        local_network=config.local_access_network,
     )
     return app
 
@@ -1125,6 +1266,10 @@ def main() -> int:
                 "legacy_command_ingress_enabled": config.legacy_command_ingress_enabled,
                 "direct_control_host": config.direct_control_host,
                 "direct_control_port": config.direct_control_port,
+                "g1_history_enabled": config.g1_history_enabled,
+                "g1_history_interval_sec": config.g1_history_interval_sec,
+                "g1_history_retention_days": config.g1_history_retention_days,
+                "firebase_g1_history_path": config.firebase_g1_history_path,
             },
             ensure_ascii=False,
         ),

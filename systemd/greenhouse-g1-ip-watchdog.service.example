@@ -1,0 +1,14 @@
+[Unit]
+Description=Greenhouse G1 IP auto-discovery watchdog
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /home/fenchakvv/greenhouses-telegram-bridge/raspberry/g1_ip_watchdog.py --interval 30
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

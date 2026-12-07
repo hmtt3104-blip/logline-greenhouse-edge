@@ -16,6 +16,7 @@ latest-status.json
 state.json
 *.db
 *.sqlite
+local-data/
 private/
 private_configs/
 service-account*.json

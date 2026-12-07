@@ -170,6 +170,38 @@ Use placeholder hosts first, then replace values only in local `.env`. Do not st
 ./scripts/run_edge_bridge.sh
 ```
 
+## Tuya (pilot)
+
+The Android **Zones → Туя** tab uses the existing paired LAN bridge. When the LAN
+bridge is unavailable, the app reads Tuya state and sends commands through the
+same Firebase project used by Greenhouse.
+
+- Install the requirements into the Raspberry bridge environment. Copy
+  [the device template](examples/tuya_devices.example.json) to a private file
+  outside the repository. Fill in the local address, device ID, key and protocol
+  version from the enrolled device. Set the device MAC to enable automatic
+  recovery after DHCP address changes. The bridge checks the local neighbor
+  table and, if needed, probes the directly connected segment as a background
+  task. It saves only addresses verified with the device key in
+  `address-cache.json` beside the configuration. Give the bridge user exclusive
+  write access to the configuration file and set its permissions to mode 0600.
+- Set the bridge service environment variable `GREENHOUSE_TUYA_DEVICE_FILE` to
+  that file. Tuya starts only if LAN pairing is enabled and the device file can
+  be loaded. The adapter publishes retained state on `farm/tuya/<alias>/state`.
+- The Firebase relay uses `greenhouses/tuya/channels/<channel>`, where the
+  channel is derived from the current app-to-Pi pairing key. Apply only the Tuya
+  subtree from [the rule fragment](examples/tuya_firebase_rules.example.json)
+  and keep the parent rules closed. The bridge admin account writes the channel
+  identifier, snapshots and results. The paired app can read its encrypted
+  snapshots and results and create bounded, encrypted pending commands.
+- The local and Firebase transports share the Tuya command ledger. Commands
+  expire after 20 seconds. The bridge confirms changes by reading the outlet
+  back. Native countdown and cycle settings run in the outlet. The pilot uses
+  the observed DP mapping of the supported single-channel metering plug.
+- Verify a read-only snapshot first. Then verify a single command by LAN and
+  Firebase, comparing the reported relay and schedule against the outlet. The
+  existing G1/G2 endpoints and Firebase paths are unchanged.
+
 ## Related experiments
 
 - `experiments/raspberry-bridge-bootstrap.md`

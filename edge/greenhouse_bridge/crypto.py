@@ -44,6 +44,14 @@ class CryptoBox:
     def seal_command_status(self, payload: dict[str, Any]) -> str:
         return self._seal_payload(payload, direction="pi_to_app", ttl_sec=self._default_ttl_sec)
 
+    def open_local_request(self, packet: str) -> dict[str, Any]:
+        # Read responses are encrypted and bound to a challenge. Hardware requests
+        # are deduplicated durably by command ID, including across restarts.
+        payload = self._open_payload(packet, expected_direction="app_to_pi", check_replay=False)
+        if not isinstance(payload, dict) or payload.get("type") != "local_request":
+            raise ValueError("Invalid local request")
+        return payload
+
     def open_command(self, packet: str) -> CommandRequest:
         payload = self._open_payload(packet, expected_direction="app_to_pi")
         if payload.get("type") != "command":
@@ -83,7 +91,7 @@ class CryptoBox:
             ciphertext=ciphertext,
         )
 
-    def _open_payload(self, packet: str, expected_direction: str) -> dict[str, Any]:
+    def _open_payload(self, packet: str, expected_direction: str, *, check_replay: bool = True) -> dict[str, Any]:
         envelope = self._parse_envelope(packet)
         direction = envelope["dir"]
         if direction != expected_direction:
@@ -102,7 +110,8 @@ class CryptoBox:
         ciphertext = self._b64_decode(envelope["ciphertext_b64"])
         cipher = self._app_to_pi if expected_direction == "app_to_pi" else self._pi_to_app
         plaintext = cipher.decrypt(nonce, ciphertext, aad)
-        self._validate_replay(aad_obj.get("seq"))
+        if check_replay:
+            self._validate_replay(aad_obj.get("seq"))
         return json.loads(plaintext.decode("utf-8"))
 
     def _parse_envelope(self, packet: str) -> dict[str, Any]:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping, Set
 from datetime import datetime, timedelta, timezone
 
 from .models import CommandRequest
@@ -10,7 +11,7 @@ class CommandGuard:
 
     _ALLOWED_TARGET_ACTIONS: dict[str, set[str]] = {
         "bridge": {"refresh_configs"},
-        "g1": {"set_mode", "full_open", "full_close", "stop", "reset_alarm", "clear_wifi"},
+        "g1": {"set_mode", "full_open", "full_close", "stop", "reset_alarm"},
         "g1.zone1": {"step_open", "step_close", "full_open", "full_close", "extra_close", "update_config"},
         "g1.zone2": {"step_open", "step_close", "full_open", "full_close", "extra_close", "update_config"},
         "g1.aux": {"aux_open", "aux_close", "aux_stop"},
@@ -24,17 +25,17 @@ class CommandGuard:
             "full_close",
             "extra_close",
             "stop",
-            "clear_wifi",
             "update_config",
         },
     }
 
-    def __init__(self) -> None:
+    def __init__(self, additional_actions: Mapping[str, Set[str]] | None = None) -> None:
+        self.allowed_actions = {**self._ALLOWED_TARGET_ACTIONS, **(additional_actions or {})}
         self._seen_command_ids: set[str] = set()
 
     def validate(self, command: CommandRequest) -> tuple[bool, str | None]:
         """Return (allowed, detail)."""
-        allowed_actions = self._ALLOWED_TARGET_ACTIONS.get(command.target)
+        allowed_actions = self.allowed_actions.get(command.target)
         if allowed_actions is None:
             return False, f"unsupported_target:{command.target}"
         if command.action not in allowed_actions:

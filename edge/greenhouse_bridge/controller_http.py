@@ -26,7 +26,6 @@ class HttpController:
     _DIRECT_COMMANDS: Final[dict[tuple[str, str], str]] = {
         ("g1", "stop"): "stop",
         ("g1", "reset_alarm"): "resetalarm",
-        ("g1", "clear_wifi"): "clearwifi",
         ("g1.zone1", "step_open"): "z1_open",
         ("g1.zone1", "step_close"): "z1_close",
         ("g1.zone1", "full_open"): "z1_fullopen",
@@ -46,7 +45,6 @@ class HttpController:
         ("g2", "full_close"): "fullclose",
         ("g2", "extra_close"): "extra",
         ("g2", "stop"): "stop",
-        ("g2", "clear_wifi"): "clearwifi",
     }
     _G2_CONFIG_FIELDS: Final[set[str]] = {
         "tempOpen",
