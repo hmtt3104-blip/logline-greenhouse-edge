@@ -62,6 +62,7 @@ class BridgeConfig:
     g1_history_cleanup_interval_sec: int = 21600
     g1_history_source_stale_sec: int = 60
     g1_schedule_enabled: bool = False
+    g1_schedule_temperature_enabled: bool = True
     g1_schedule_timezone: str = "Europe/Kyiv"
     g1_schedule_morning_hour: int = 6
     g1_schedule_morning_temp: float = 17.0
@@ -237,6 +238,9 @@ class BridgeConfig:
             ),
             g1_schedule_enabled=cls._bool_env(
                 os.getenv(f"{prefix}G1_SCHEDULE_ENABLED", "0")
+            ),
+            g1_schedule_temperature_enabled=cls._bool_env(
+                os.getenv(f"{prefix}G1_SCHEDULE_TEMPERATURE_ENABLED", "1")
             ),
             g1_schedule_timezone=(
                 os.getenv(f"{prefix}G1_SCHEDULE_TIMEZONE", "Europe/Kyiv").strip()

@@ -64,7 +64,9 @@ class G1SettingsScheduleManager:
         snapshot = self.device_config_http.fetch_g1()
         changed = False
 
-        if slot_due or controller_restarted:
+        if self.config.g1_schedule_temperature_enabled and (
+            slot_due or controller_restarted
+        ):
             for target, effective in (
                 ("g1.zone1", snapshot.zone1.temp_open),
                 ("g1.zone2", snapshot.zone2.temp_open),
@@ -79,6 +81,9 @@ class G1SettingsScheduleManager:
                 desired_temp,
                 controller_restarted,
             )
+        elif not self.config.g1_schedule_temperature_enabled and state.slot_key is not None:
+            LOGGER.info("G1 temperature schedule paused; tighten enforcement remains active")
+            state.slot_key = None
 
         desired_tighten = self.config.g1_schedule_tighten_sec
         if not self._matches(snapshot.system.extra_close_sec, desired_tighten):
